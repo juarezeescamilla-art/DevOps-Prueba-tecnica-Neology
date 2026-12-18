@@ -1,56 +1,106 @@
+# Uso:  cp .env.example .env   (y definir POSTGRES_PASSWORD)
+#       docker compose up --build --wait
+
+x-hardening: &hardening
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  read_only: true
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
 services:
   database:
+    <<: *hardening
     image: postgres:16-alpine
+    # postgres necesita estas capacidades para cambiar al usuario postgres
+    # y ajustar permisos de su directorio de datos al iniciar.
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-parking}
       POSTGRES_USER: ${POSTGRES_USER:-parking}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-parking_dev_password}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Definir POSTGRES_PASSWORD en .env (ver .env.example)}
     volumes:
       - parking_postgres_data:/var/lib/postgresql/data
+    tmpfs:
+      - /var/run/postgresql
+      - /tmp
+    networks: [data]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       timeout: 3s
       retries: 12
-    restart: unless-stopped
+    deploy:
+      resources:
+        limits: { cpus: "1.0", memory: 512M }
 
   backend:
+    <<: *hardening
     build:
       context: ./backend
+    image: parking-backend:${IMAGE_TAG:-local}
     environment:
       SPRING_PROFILES_ACTIVE: postgres
       DB_URL: jdbc:postgresql://database:5432/${POSTGRES_DB:-parking}
       DB_USERNAME: ${POSTGRES_USER:-parking}
-      DB_PASSWORD: ${POSTGRES_PASSWORD:-parking_dev_password}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?Definir POSTGRES_PASSWORD en .env (ver .env.example)}
       FRONTEND_URL: http://localhost:${FRONTEND_PORT:-4200}
+    # Publicado solo en loopback para depuración y para scripts/smoke-test.sh;
+    # el acceso normal es a través del frontend.
     ports:
-      - "${BACKEND_PORT:-8080}:8080"
+      - "127.0.0.1:${BACKEND_PORT:-8080}:8080"
+    tmpfs:
+      - /tmp
+    networks: [edge, data]
     depends_on:
       database:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:8080/actuator/health"]
-      interval: 5s
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/actuator/health/readiness"]
+      interval: 10s
       timeout: 3s
-      retries: 18
-      start_period: 20s
-    restart: unless-stopped
+      retries: 5
+      start_period: 40s
+    stop_grace_period: 30s
+    deploy:
+      resources:
+        limits: { cpus: "1.0", memory: 768M }
 
   frontend:
+    <<: *hardening
     build:
       context: ./frontend
+    image: parking-frontend:${IMAGE_TAG:-local}
     ports:
       - "${FRONTEND_PORT:-4200}:8080"
+    tmpfs:
+      - /tmp
+    networks: [edge]
     depends_on:
       backend:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8080/ || exit 1"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
       interval: 10s
       timeout: 3s
-      retries: 6
-    restart: unless-stopped
+      retries: 3
+      start_period: 5s
+    deploy:
+      resources:
+        limits: { cpus: "0.5", memory: 128M }
+
+networks:
+  # Tráfico frontend -> backend.
+  edge: {}
+  # Red interna sin salida a Internet: solo backend y base de datos.
+  data:
+    internal: true
 
 volumes:
   parking_postgres_data:
-
