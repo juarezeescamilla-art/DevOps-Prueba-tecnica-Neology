@@ -34,7 +34,9 @@ echo "$report_response" | grep -q "\"placa\":\"$plate\""
 
 echo "[6/6] Verificando frontend cuando está disponible..."
 if curl --fail --silent --show-error "$frontend_url" | grep -q '<app-root'; then
-  echo "Frontend disponible."
+  # La API también debe responder a través del proxy de nginx.
+  curl --fail --silent --show-error "$frontend_url/neo/vehiculos" >/dev/null
+  echo "Frontend y proxy hacia la API disponibles."
 else
   echo "AVISO: el frontend no respondió; la validación de API sí fue correcta." >&2
 fi
