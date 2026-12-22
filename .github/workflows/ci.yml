@@ -1,0 +1,216 @@
+# backend + frontend + security -> e2e -> images (build, scan, push)
+# Si un job falla, no se publican imágenes. Acciones fijadas por SHA.
+
+name: CI
+
+on:
+  push:
+    branches: [main, "candidato/**"]
+    tags: ["v*.*.*"]
+  pull_request:
+  workflow_dispatch:
+
+# Un push nuevo cancela la ejecución anterior de la misma rama.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# Solo lectura por defecto.
+permissions:
+  contents: read
+
+env:
+  TRIVY_IMAGE: aquasec/trivy:0.77.0
+  GITLEAKS_IMAGE: zricethezav/gitleaks:v8.30.1
+
+jobs:
+  backend:
+    name: Backend · compilar y probar
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Caché por hash de pom.xml.
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      - name: mvn verify
+        working-directory: backend
+        run: mvn --batch-mode --no-transfer-progress verify
+
+  frontend:
+    name: Frontend · instalar y compilar
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Caché por hash de package-lock.json.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: npm ci
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund
+
+      - name: npm run build
+        working-directory: frontend
+        run: npm run build
+
+  security:
+    name: Seguridad · secretos, dependencias y configuración
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # gitleaks revisa todo el historial
+          persist-credentials: false
+
+      - name: Gitleaks · secretos en el historial
+        run: >
+          docker run --rm -v "$PWD:/repo" "$GITLEAKS_IMAGE"
+          git /repo --redact --no-banner
+
+      # Java se escanea en la imagen (job images).
+      - name: Trivy · dependencias npm
+        run: >
+          docker run --rm -v "$PWD:/src" -w /src "$TRIVY_IMAGE"
+          fs --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed
+          --ignorefile .trivyignore --exit-code 1
+          frontend/package-lock.json
+
+      - name: Trivy · configuración (Dockerfiles, Compose, Terraform)
+        run: >
+          docker run --rm -v "$PWD:/src" -w /src "$TRIVY_IMAGE"
+          config --severity HIGH,CRITICAL --exit-code 1 .
+
+  e2e:
+    name: Integración · stack completo + smoke test
+    needs: [backend, frontend]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Contraseña aleatoria, solo para este runner.
+      - name: Preparar .env
+        run: |
+          cp .env.example .env
+          sed -i "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(openssl rand -hex 24)/" .env
+
+      - name: docker compose up
+        run: docker compose up --detach --build --wait --wait-timeout 180
+
+      - name: Smoke test
+        run: ./scripts/smoke-test.sh
+
+      - name: Logs ante fallo
+        if: failure()
+        run: docker compose logs --tail=200
+
+      - name: Limpiar
+        if: always()
+        run: docker compose down --volumes
+
+  images:
+    name: Imagen ${{ matrix.component }} · construir, escanear y publicar
+    needs: [security, e2e]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write # publicar en GHCR
+    strategy:
+      fail-fast: true
+      matrix:
+        component: [backend, frontend]
+    env:
+      PUBLISH: ${{ github.event_name != 'pull_request' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # Etiquetas: sha-<commit>, rama y semver.
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/parking-${{ matrix.component }}
+          tags: |
+            type=sha,format=short
+            type=ref,event=branch
+            type=ref,event=pr
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+
+      # Se construye sin publicar; primero se escanea.
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.component }}
+          load: true
+          push: false
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.component }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.component }}
+
+      - name: Trivy · vulnerabilidades de la imagen (bloqueante)
+        run: >
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock
+          -v "$PWD:/src" -w /src "$TRIVY_IMAGE"
+          image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed
+          --ignorefile .trivyignore --exit-code 1
+          "${{ steps.build.outputs.imageid }}"
+
+      - name: SBOM (CycloneDX)
+        run: >
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock
+          -v "$PWD:/src" -w /src "$TRIVY_IMAGE"
+          image --format cyclonedx --output sbom-${{ matrix.component }}.cdx.json
+          "${{ steps.build.outputs.imageid }}"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-${{ matrix.component }}
+          path: sbom-${{ matrix.component }}.cdx.json
+          retention-days: 30
+
+      # Se publica la misma imagen que se escaneó.
+      - name: Login en GHCR
+        if: env.PUBLISH == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publicar en GHCR
+        if: env.PUBLISH == 'true'
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          for tag in $TAGS; do docker push --quiet "$tag"; done
+          digest=$(docker inspect --format "{{index .RepoDigests 0}}" "$(echo "$TAGS" | head -n1)")
+          {
+            echo "### ${{ matrix.component }}"
+            echo "Digest: \`$digest\`"
+            for tag in $TAGS; do printf -- '- %s\n' "$tag"; done
+          } >> "$GITHUB_STEP_SUMMARY"
