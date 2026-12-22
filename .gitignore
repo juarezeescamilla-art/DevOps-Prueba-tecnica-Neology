@@ -28,3 +28,6 @@ override.tf.json
 .vscode/
 *.iml
 .DS_Store
+
+# Respaldos locales
+backups/
