@@ -17,9 +17,12 @@ RUN --mount=type=cache,target=/root/.m2 \
 ########## Etapa 2: ejecución ##########
 FROM eclipse-temurin:17-jre-noble AS runtime
 
-#Usuario sin privilegios
+# Parches del SO y usuario sin privilegios.
 ARG APP_UID=10001
-RUN groupadd --system --gid ${APP_UID} app \
+RUN apt-get update \
+ && apt-get upgrade -y --no-install-recommends \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd --system --gid ${APP_UID} app \
  && useradd --system --uid ${APP_UID} --gid app --no-create-home \
         --home-dir /app --shell /usr/sbin/nologin app
 
