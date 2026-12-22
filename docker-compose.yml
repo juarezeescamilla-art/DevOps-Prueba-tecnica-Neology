@@ -44,7 +44,7 @@ services:
     <<: *hardening
     build:
       context: ./backend
-    image: parking-backend:${IMAGE_TAG:-local}
+    image: ${REGISTRY:-}parking-backend:${IMAGE_TAG:-local}
     environment:
       SPRING_PROFILES_ACTIVE: postgres
       DB_URL: jdbc:postgresql://database:5432/${POSTGRES_DB:-parking}
@@ -76,7 +76,7 @@ services:
     <<: *hardening
     build:
       context: ./frontend
-    image: parking-frontend:${IMAGE_TAG:-local}
+    image: ${REGISTRY:-}parking-frontend:${IMAGE_TAG:-local}
     ports:
       - "${FRONTEND_PORT:-4200}:8080"
     tmpfs:
