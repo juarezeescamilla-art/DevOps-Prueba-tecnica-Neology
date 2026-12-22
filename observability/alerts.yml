@@ -1,0 +1,74 @@
+# SLI: petición buena = /neo/** sin 5xx y en menos de 500 ms. SLO: 99.5 % en 30 días.
+groups:
+  - name: sli
+    rules:
+      - record: sli:requests:rate5m
+        expr: sum(rate(http_server_requests_seconds_count{uri=~"/neo/.*"}[5m]))
+      - record: sli:good:rate5m
+        expr: sum(rate(http_server_requests_seconds_bucket{uri=~"/neo/.*", status!~"5..", le="0.5"}[5m]))
+      - record: sli:error_ratio:rate5m
+        expr: 1 - (sli:good:rate5m / sli:requests:rate5m)
+      - record: sli:requests:rate1h
+        expr: sum(rate(http_server_requests_seconds_count{uri=~"/neo/.*"}[1h]))
+      - record: sli:good:rate1h
+        expr: sum(rate(http_server_requests_seconds_bucket{uri=~"/neo/.*", status!~"5..", le="0.5"}[1h]))
+      - record: sli:error_ratio:rate1h
+        expr: 1 - (sli:good:rate1h / sli:requests:rate1h)
+
+  - name: api
+    rules:
+      # Consume el 2 % del presupuesto mensual en 1 hora (burn rate 14.4).
+      - alert: SLOBurnRateAlto
+        expr: sli:error_ratio:rate1h > (14.4 * 0.005) and sli:error_ratio:rate5m > (14.4 * 0.005)
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "La API está consumiendo el error budget muy rápido"
+
+      - alert: ErroresAPI5xx
+        expr: |
+          sum(rate(http_server_requests_seconds_count{uri=~"/neo/.*", status=~"5.."}[5m]))
+            / sum(rate(http_server_requests_seconds_count{uri=~"/neo/.*"}[5m])) > 0.05
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "Más del 5 % de las peticiones a la API responden 5xx"
+
+      - alert: LatenciaP95Alta
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le) (rate(http_server_requests_seconds_bucket{uri=~"/neo/.*"}[5m]))) > 0.5
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "La latencia p95 de la API supera 500 ms"
+
+      - alert: BackendCaido
+        expr: up{job="backend"} == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "Prometheus no puede leer las métricas del backend"
+
+  - name: database
+    rules:
+      - alert: PoolConexionesEsperando
+        expr: max(hikaricp_connections_pending) > 0
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "Hay peticiones esperando conexión del pool Hikari"
+
+      - alert: PoolConexionesSaturado
+        expr: max(hikaricp_connections_active / hikaricp_connections_max) > 0.8
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "El pool Hikari está por encima del 80 %"
+
+      - alert: PostgresConexionesAltas
+        expr: sum(pg_stat_activity_count) / max(pg_settings_max_connections) > 0.8
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "PostgreSQL usa más del 80 % de max_connections"
