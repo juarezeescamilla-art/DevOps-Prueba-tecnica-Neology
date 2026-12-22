@@ -16,6 +16,9 @@ CVE-2026-69151 exp:2027-03-31
 CVE-2026-101896 exp:2027-03-31
 CVE-2026-111752 exp:2027-03-31
 
+# parse5 (via Angular CDK): el parche 8.x es solo ESM; llega al migrar Angular.
+CVE-2026-133245 exp:2027-03-31
+
 # spring-webmvc 6.2: el parche requiere Spring Boot 4.
 CVE-2026-47884 exp:2027-03-31
 CVE-2026-47890 exp:2027-03-31
