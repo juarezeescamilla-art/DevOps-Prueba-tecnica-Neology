@@ -72,7 +72,7 @@ Las excepciones viven en [`.trivyignore`](../.trivyignore), cada una con **fecha
 | --- | --- | --- | --- |
 | Angular 18 (14 CVE) | El parche requiere Angular 19+ (cambio de código) | CSP estricta; sin HTML de usuarios | 2027-03-31 |
 | parse5 7.3 vía Angular CDK (1 CVE) | El parche 8.x es solo ESM; llega al migrar Angular | Solo se usa al compilar; no llega al navegador | 2027-03-31 |
-| spring-webmvc 6.2 (2 CVE) | El parche requiere Spring Boot 4 | Plan de migración | 2027-03-31 |
+| spring-web y spring-webmvc 6.2 (3 CVE) | El parche requiere Spring Boot 4 | Plan de migración; CVE-2026-47889 solo afecta WebFlux sobre Jetty (no se usa) | 2027-03-31 |
 | nginx 1.30.6 / busybox (8 CVE) | Parche aún no publicado en Alpine | Dependabot propondrá la imagen nueva | 2027-01-31 |
 
 ## 6. Mejoras siguientes

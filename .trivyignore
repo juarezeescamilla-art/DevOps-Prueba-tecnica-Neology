@@ -22,6 +22,8 @@ CVE-2026-133245 exp:2027-03-31
 # spring-webmvc 6.2: el parche requiere Spring Boot 4.
 CVE-2026-47884 exp:2027-03-31
 CVE-2026-47890 exp:2027-03-31
+# spring-web 6.2: solo afecta WebFlux sobre Jetty (usamos MVC sobre Tomcat).
+CVE-2026-47889 exp:2027-03-31
 
 # nginx/busybox: el parche aún no está publicado en Alpine.
 CVE-2026-113425 exp:2027-01-31
