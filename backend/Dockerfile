@@ -17,10 +17,12 @@ RUN --mount=type=cache,target=/root/.m2 \
 ########## Etapa 2: ejecución ##########
 FROM eclipse-temurin:17-jre-noble AS runtime
 
-# Parches del SO y usuario sin privilegios.
+# Parches del SO, sin curl (la base lo trae; el healthcheck usa wget)
+# y usuario sin privilegios.
 ARG APP_UID=10001
 RUN apt-get update \
  && apt-get upgrade -y --no-install-recommends \
+ && apt-get purge -y --auto-remove curl \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --system --gid ${APP_UID} app \
  && useradd --system --uid ${APP_UID} --gid app --no-create-home \
